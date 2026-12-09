@@ -65,6 +65,7 @@ import type {
     IDocumentSkeletonDivide,
     IDocumentSkeletonFontStyle,
     IDocumentSkeletonGlyph,
+    IDocumentSkeletonHeaderFooter,
     IDocumentSkeletonLine,
     IDocumentSkeletonPage,
     IDocumentSkeletonParagraphBorders,
@@ -96,6 +97,7 @@ import { GlyphType, LineType } from '../../../basics/i-document-skeleton-cached'
 import { isFunction, ptToPixel, resolveDocumentDefaultFont, resolveTextStyleEastAsiaFont } from '../../../basics/tools';
 import { getDocumentCompatibilityPolicy, getDocumentFontStyle, isTraditionalDocumentCompatibility } from '../document-compatibility';
 import { getDocumentLayoutPresentation } from '../document-layout-presentation';
+import { getDocPageCenterOffset } from '../liquid';
 import {
     getDocsTableRenderViewport,
     getDocsTableViewportLeft,
@@ -991,7 +993,11 @@ export function lineIterator(
 export type DocumentSkeletonLineSource = 'page' | 'table-cell' | 'column';
 
 export interface IDocumentSkeletonLineIteratorOptions {
+    pageAlignmentWidth?: number;
     docsLeft?: number;
+    includeTableCells?: boolean;
+    /** Visit all nested lines in layout coordinates, including horizontally clipped cells. */
+    includeUnclippedDescendants?: boolean;
     pageMarginTop?: number;
     tableCellInsetX?: number;
     unitId?: string;
@@ -1000,6 +1006,8 @@ export interface IDocumentSkeletonLineIteratorOptions {
 export interface IDocumentSkeletonLineContext {
     clipLeft?: number;
     clipRight?: number;
+    /** An ancestor projects coordinates through a rotated cell or nested column path. */
+    hasAncestorTransform?: boolean;
     column: IDocumentSkeletonColumn;
     line: IDocumentSkeletonLine;
     lineWidth: number;
@@ -1044,6 +1052,7 @@ export interface IDocumentSkeletonTableContext {
 }
 
 export interface IDocumentSkeletonTableIteratorOptions {
+    pageAlignmentWidth?: number;
     includeCells?: boolean;
     docsLeft?: number;
     docsTop?: number;
@@ -1076,7 +1085,7 @@ export function documentSkeletonTableIterator(
     pages.forEach((rootPage, pageIndex) => {
         const rootPageHeight = rootPage.pageHeight === Infinity ? 0 : rootPage.pageHeight;
         const rootPageTop = rootPageDocumentTop + rootPage.marginTop;
-        const rootPageLeft = rootPage.marginLeft + docsLeft;
+        const rootPageLeft = rootPage.marginLeft + docsLeft + getDocPageCenterOffset(rootPage, options.pageAlignmentWidth);
 
         collectPageTables({
             contexts,
@@ -1093,7 +1102,6 @@ export function documentSkeletonTableIterator(
             unitId,
         });
 
-        const rootPageDocumentLeft = docsLeft + rootPage.marginLeft;
         const headerPage = rootPage.headerId == null ? undefined : skeHeaders?.get(rootPage.headerId)?.get(rootPage.headerLayoutKey ?? rootPage.pageWidth);
         if (headerPage != null) {
             collectPageTables({
@@ -1102,7 +1110,7 @@ export function documentSkeletonTableIterator(
                 includeCells,
                 page: headerPage,
                 pageIndex,
-                pageLeft: rootPageDocumentLeft,
+                pageLeft: rootPageLeft,
                 pageTop: rootPageDocumentTop + headerPage.marginTop,
                 rootPage,
                 source: 'header',
@@ -1120,7 +1128,7 @@ export function documentSkeletonTableIterator(
                 includeCells,
                 page: footerPage,
                 pageIndex,
-                pageLeft: rootPageDocumentLeft,
+                pageLeft: rootPageLeft,
                 pageTop: rootPageDocumentTop + rootPage.pageHeight - footerPage.height - footerPage.marginBottom,
                 rootPage,
                 source: 'footer',
@@ -1166,36 +1174,39 @@ export function documentSkeletonLineIterator(
 ) {
     const {
         docsLeft = 0,
+        includeUnclippedDescendants = false,
         pageMarginTop = 0,
         tableCellInsetX = 0,
         unitId = '',
     } = options;
 
-    pages.forEach((page, pageIndex) => {
-        const pageHeight = page.pageHeight === Infinity ? 0 : page.pageHeight;
-        const pageTop = (pageHeight + pageMarginTop) * pageIndex + page.marginTop;
-        const pageLeft = page.marginLeft;
+    const visit = (page: IDocumentSkeletonPage, placement: IVisitPageLineOptions): void => {
+        visitPageLines(page, placement, cb);
+        if (!includeUnclippedDescendants && placement.source !== 'page') {
+            return;
+        }
+        const { pageIndex, pageLeft, pageTop } = placement;
+        const hasAncestorTransform = placement.hasAncestorTransform || page.cellTextDirection === 'tbRlV';
 
-        visitPageLines(page, {
-            pageIndex,
-            pageLeft,
-            pageTop,
-            source: 'page',
-            getBounds: (linePage, column, section) => getPageLineBounds(linePage, column, section.columns.length, pageLeft),
-        }, cb);
-
-        page.skeTables?.forEach((table) => {
-            const sourceTableId = getSourceTableId(table.tableId);
-            const viewport = getDocsTableRenderViewport(unitId, sourceTableId);
+        const tables = options.includeTableCells === false ? undefined : page.skeTables;
+        tables?.forEach((table) => {
+            const viewport = includeUnclippedDescendants ? null : getDocsTableRenderViewport(unitId, getSourceTableId(table.tableId));
             const hasHorizontalViewport = hasDocsTableHorizontalViewport(viewport);
-            const tableViewportLeft = getDocsTableViewportLeft(viewport, pageLeft + table.left, docsLeft);
+            const tableLeft = pageLeft + table.left;
+            const tableTop = pageTop + table.top;
+            const tableViewportLeft = getDocsTableViewportLeft(viewport, tableLeft, docsLeft);
             const tableViewportRight = tableViewportLeft + (hasHorizontalViewport ? viewport.viewportWidth : table.width);
             const tableScrollLeft = hasHorizontalViewport ? viewport.scrollLeft : 0;
 
             table.rows.forEach((row) => {
                 row.cells.forEach((cell) => {
-                    const cellTop = pageTop + table.top + row.top + cell.marginTop;
-                    const cellLeft = pageLeft + table.left + cell.left - tableScrollLeft + cell.marginLeft;
+                    const cellTop = tableTop + row.top + cell.marginTop;
+                    const cellLeft = tableLeft + cell.left - tableScrollLeft + cell.marginLeft;
+                    if (includeUnclippedDescendants) {
+                        visit(cell, { hasAncestorTransform, pageIndex, pageLeft: cellLeft, pageTop: cellTop, source: 'table-cell' });
+                        return;
+                    }
+
                     const cellContentRight = cellLeft + cell.pageWidth - cell.marginLeft - cell.marginRight;
                     const visualLeft = cellLeft + tableCellInsetX;
                     const visualRight = cellContentRight - tableCellInsetX;
@@ -1207,7 +1218,7 @@ export function documentSkeletonLineIterator(
                         return;
                     }
 
-                    visitPageLines(cell, {
+                    visit(cell, {
                         clipLeft,
                         clipRight,
                         pageIndex,
@@ -1216,7 +1227,7 @@ export function documentSkeletonLineIterator(
                         source: 'table-cell',
                         visualLeft,
                         visualWidth,
-                    }, cb);
+                    });
                 });
             });
         });
@@ -1228,7 +1239,8 @@ export function documentSkeletonLineIterator(
                 const nestedPageTop = pageTop + columnGroup.top + columnGroupColumn.top + nestedPage.marginTop;
                 const visualWidth = Math.max(0, columnGroupColumn.width - nestedPage.marginLeft - nestedPage.marginRight);
 
-                visitPageLines(nestedPage, {
+                visit(nestedPage, {
+                    ...(includeUnclippedDescendants ? { hasAncestorTransform: hasAncestorTransform || placement.source !== 'page' } : {}),
                     pageIndex,
                     pageLeft: nestedPageLeft,
                     pageTop: nestedPageTop,
@@ -1238,8 +1250,23 @@ export function documentSkeletonLineIterator(
                         visualLeft: nestedPageLeft + column.left,
                         visualWidth: Math.max(getFiniteWidth(column.width), visualWidth - column.left),
                     }),
-                }, cb);
+                });
             });
+        });
+    };
+
+    let pageDocumentTop = 0;
+    pages.forEach((page, pageIndex) => {
+        const pageHeight = page.pageHeight === Infinity ? 0 : page.pageHeight;
+        const pageTop = pageDocumentTop + page.marginTop;
+        pageDocumentTop += pageHeight + pageMarginTop;
+        const pageLeft = page.marginLeft + getDocPageCenterOffset(page, options.pageAlignmentWidth);
+        visit(page, {
+            pageIndex,
+            pageLeft,
+            pageTop,
+            source: 'page',
+            getBounds: (linePage, column, section) => getPageLineBounds(linePage, column, section.columns.length, pageLeft),
         });
     });
 }
@@ -1324,6 +1351,7 @@ export function compareDocumentSkeletonNestedPagePathOrder(
 interface IVisitPageLineOptions {
     clipLeft?: number;
     clipRight?: number;
+    hasAncestorTransform?: boolean;
     getBounds?: (
         page: IDocumentSkeletonPage,
         column: IDocumentSkeletonColumn,
@@ -1344,10 +1372,10 @@ function visitPageLines(
 ) {
     page.sections.forEach((section) => {
         section.columns.forEach((column) => {
+            const bounds = options.getBounds?.(page, column, section);
             column.lines.forEach((line) => {
-                const bounds = options.getBounds?.(page, column, section);
-
                 cb({
+                    ...(options.hasAncestorTransform ? { hasAncestorTransform: true } : {}),
                     clipLeft: options.clipLeft,
                     clipRight: options.clipRight,
                     column,
@@ -1430,7 +1458,8 @@ function collectPageTables(options: ICollectPageTablesOptions): void {
 
         table.rows.forEach((row, rowIndex) => {
             row.cells.forEach((cell, columnIndex) => {
-                if ((cell as IDocumentSkeletonPage & { isMergedCellCovered?: boolean }).isMergedCellCovered) {
+                if ((!includeCells && !cell.skeTables?.size) ||
+                    (cell as IDocumentSkeletonPage & { isMergedCellCovered?: boolean }).isMergedCellCovered) {
                     return;
                 }
 
@@ -1845,10 +1874,6 @@ export function getFontCreateConfig(
         renderConfig = {},
     } = sectionBreakConfig;
     const snapshot = viewModel.getSnapshot?.();
-    const bullet = resolveDocumentParagraphBullet(snapshot ?? {}, paragraph);
-    const paragraphStyle = snapshot
-        ? resolveDocumentParagraphStyle(snapshot.documentStyle, paragraph.paragraphStyle, { styles: snapshot.styles, paragraphStyleId: paragraph.styleId })
-        : paragraph.paragraphStyle ?? {};
     const { isRenderStyle } = renderConfig;
     const startIndex = paragraphNode.contentStartIndex;
     const originTextRun = viewModel.getTextRun(index + startIndex);
@@ -1866,7 +1891,7 @@ export function getFontCreateConfig(
     const isNoteReference = customRange?.rangeType === CustomRangeType.FOOTNOTE || customRange?.rangeType === CustomRangeType.ENDNOTE;
     const characterStyle = characterStyleId == null ? undefined : snapshot?.styles?.[characterStyleId];
     const ignoreCharacterStyle = isTocHyperlinkCharacterStyle(index + startIndex, viewModel, characterStyle);
-    const canCache = originTextRun != null && !showCustomRange && !showCustomDecoration &&
+    const canCache = !showCustomRange && !showCustomDecoration &&
         !ignoreCharacterStyle && index + startIndex !== paragraph.startIndex;
     const { st, ed } = textRun;
     let textStyle: IDocumentLayoutTextStyle = textRun.ts ?? {};
@@ -1882,6 +1907,10 @@ export function getFontCreateConfig(
         return cache;
     }
 
+    const bullet = resolveDocumentParagraphBullet(snapshot ?? {}, paragraph);
+    const paragraphStyle = snapshot
+        ? resolveDocumentParagraphStyle(snapshot.documentStyle, paragraph.paragraphStyle, { styles: snapshot.styles, paragraphStyleId: paragraph.styleId })
+        : paragraph.paragraphStyle ?? {};
     const { snapToGrid = BooleanNumber.TRUE, namedStyleType, textStyle: paragraphTextStyle } = paragraphStyle;
     const bulletTextStyle = bullet ? getBulletParagraphTextStyle(bullet, viewModel) : null;
     // Apply named style if it exists
@@ -2091,6 +2120,7 @@ export interface ILayoutContext {
     fieldCountCandidates?: Set<number>;
     fieldCountCycle?: boolean;
     headerFooterMinimumMargins?: Map<string, number>;
+    pageFieldConfigs?: WeakMap<IDocumentSkeletonHeaderFooter, ISectionBreakConfig>;
     noteReferences?: ReadonlyMap<number, INoteReferenceLayout>;
     footnoteLayout?: DocumentFootnoteLayout;
     endnoteLayout?: DocumentEndnoteLayout;

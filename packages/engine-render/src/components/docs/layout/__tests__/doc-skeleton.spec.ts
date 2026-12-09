@@ -62,8 +62,9 @@ import { registerDocumentLayoutPresentation } from '../../document-layout-presen
 import { registerDocumentReferenceLayoutResolver } from '../../document-reference-layout';
 import { setDocsTableRenderViewportProvider } from '../../table-render-viewport';
 import { DocumentViewModel } from '../../view-model/document-view-model';
+import { createParagraphLayoutTestBed } from '../block/paragraph/__tests__/create-paragraph-layout-test-bed';
 import { DocumentSkeleton } from '../doc-skeleton';
-import { serializeDocumentSkeletonContinuousBlock, serializeDocumentSkeletonPage } from '../document-layout-page-patch';
+import { hydrateDocumentSkeletonPageMaterializationPlaceholder, serializeDocumentSkeletonContinuousBlock, serializeDocumentSkeletonPage } from '../document-layout-page-patch';
 import { Hyphen } from '../hyphenation/hyphen';
 import { Lang } from '../hyphenation/lang';
 import { PATTERN_LOADERS } from '../hyphenation/pattern-loaders.gen';
@@ -2232,6 +2233,18 @@ describe('doc skeleton', () => {
                 expect(caret.page).toBe(1);
                 expect(skeleton.findBodyPageIndexByCharIndex(continuationIndex)).toBe(1);
                 expect(skeleton.findCharIndexByPosition(caret)).toBe(continuationIndex);
+
+                const pages = skeleton.getSkeletonData()!.pages;
+                const originals = pages.slice();
+                const expected = Array.from(dataStream, (_, index) => skeleton.findBodyPageIndexByCharIndex(index));
+                try {
+                    for (const [i, page] of originals.entries()) {
+                        pages[i] = hydrateDocumentSkeletonPageMaterializationPlaceholder(serializeDocumentSkeletonPage(page));
+                    }
+                    expect(Array.from(dataStream, (_, index) => skeleton.findBodyPageIndexByCharIndex(index))).toEqual(expected);
+                } finally {
+                    pages.splice(0, pages.length, ...originals);
+                }
             }
             expect(normalizeSkeleton(incremental.getSkeletonData()!.pages)).toEqual(normalizeSkeleton(synchronous.getSkeletonData()!.pages));
         } finally {
@@ -2647,6 +2660,39 @@ describe('doc skeleton', () => {
         expect(docViewModel.dispose).toHaveBeenCalled();
     });
 
+    it.each([true, false])('retains the current page until its authoritative Worker update (projected: %s)', (hasProjection) => {
+        const { injector } = createParagraphLayoutTestBed('30', {
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL },
+        });
+        injector.add([DocumentSkeleton, { useFactory: DocumentSkeleton.create, deps: [DocumentViewModel, LocaleService] }]);
+        const skeleton = injector.get(DocumentSkeleton);
+        const progress = completeIncrementalLayout(skeleton);
+        const data = skeleton.getSkeletonData()!;
+        const original = data.pages[0];
+        const publication: IDocumentLayoutPageGeometryPublication = {
+            kind: 'page',
+            left: data.left,
+            top: data.top,
+            st: data.st,
+            resources: { reset: false, skeHeaders: [], skeFooters: [], skeListLevel: null, drawingAnchor: null },
+            pages: [{ pageIndex: 0, page: { ...serializeDocumentSkeletonPage(original), pageWidth: 329 } }],
+        };
+        skeleton.beginExternalLayout({
+            reason: 'edit',
+            protectedRange: { mode: 'paginated', startPageIndex: 0, endPageIndex: 0, releaseOnReferenceProjection: true },
+        });
+        const partial = { ...progress, complete: false, paginationRevision: 0 };
+        skeleton.applyLayoutPublication(publication, partial);
+        expect(data.pages[0]).toBe(original);
+        if (hasProjection) {
+            const projected = { pageIndex: 0, page: { ...publication.pages[0].page, pageWidth: 331 } };
+            skeleton.applyLayoutPublication({ ...publication, pages: [projected] }, { ...partial, paginationRevision: 1 });
+            expect(data.pages[0].pageWidth).toBe(331);
+        }
+        skeleton.applyLayoutPublication({ ...publication, pages: [] }, progress);
+        expect(data.pages[0].pageWidth).toBe(hasProjection ? 331 : 329);
+    });
+
     it.each([DocumentFlavor.TRADITIONAL, DocumentFlavor.MODERN])('does not count retained geometry as published Worker progress (flavor: %s)', (documentFlavor) => {
         const univer = new Univer();
         const model = createDocumentModelWithStyle('Retained paragraph.\r'.repeat(30), {});
@@ -2676,7 +2722,7 @@ describe('doc skeleton', () => {
         univer.dispose();
     });
 
-    it('commits a Worker continuation after its section is absent from the retained Main interaction window', () => {
+    it('publishes new sections beyond the retained Main interaction window before completion', () => {
         const univer = new Univer();
         const content = `Modern paragraph across imported pages.${DataStreamTreeTokenType.PARAGRAPH}${DataStreamTreeTokenType.PAGE_BREAK}`.repeat(40);
         const model = createDocumentModelWithStyle(content, {});
@@ -2694,14 +2740,22 @@ describe('doc skeleton', () => {
             }
             expect(mainProgress.didPublishAnchor).toBe(true);
             const retainedPage = main.getSkeletonData()!.pages[0];
-            const protectedEnd = retainedPage.sections[0].columns[0].lines[0].ed;
+            const initialSectionCount = retainedPage.sections.length;
+            const protectedLine = retainedPage.sections[0].columns[0].lines[0];
+            const protectedEnd = protectedLine.ed;
+            const protectedGeometry = {
+                st: protectedLine.st,
+                ed: protectedLine.ed,
+                top: protectedLine.top,
+                lineHeight: protectedLine.lineHeight,
+            };
             main.beginExternalLayout({
                 reason: 'edit',
                 protectedRange: { mode: 'continuous', startOffset: 0, endOffset: protectedEnd },
             });
             const workerGeneration = worker.startIncrementalLayout({ reason: 'initial' });
             let snapshot: ReturnType<typeof serializeDocumentSkeletonContinuousBlock>['snapshot'] | null = null;
-            let sawMissingBoundary = false;
+            let publishedNewSection = false;
             let complete = false;
             for (let step = 0; step < 1000; step++) {
                 const progress = worker.stepIncrementalLayout(workerGeneration, 0);
@@ -2711,9 +2765,6 @@ describe('doc skeleton', () => {
                 const data = worker.getSkeletonData()!;
                 const serialized = serializeDocumentSkeletonContinuousBlock(data.pages[0], snapshot);
                 snapshot = serialized.snapshot;
-                const mainSection = main.getSkeletonData()!.pages[0].sections[serialized.block.flow.sectionIndex];
-                const missingBoundary = mainSection?.columns[serialized.block.flow.columnIndex] == null;
-                sawMissingBoundary ||= missingBoundary && !progress.complete;
                 expect(() => main.applyLayoutPublication({
                     kind: 'block',
                     left: data.left,
@@ -2724,13 +2775,17 @@ describe('doc skeleton', () => {
                     resources: { reset: step === 0, skeHeaders: [], skeFooters: [], skeListLevel: null, drawingAnchor: null },
                 }, progress)).not.toThrow();
                 if (!progress.complete) {
-                    expect(main.getSkeletonData()!.pages[0]).toBe(retainedPage);
+                    const visible = main.getSkeletonData()!.pages[0];
+                    expect(visible.sections[0].columns[0].lines[0]).toMatchObject(protectedGeometry);
+                    publishedNewSection ||= visible.sections.slice(initialSectionCount).some((section) =>
+                        section.columns.some((column) => column.lines.some((line) => line.ed > protectedEnd))
+                    );
                 } else {
                     complete = true;
                     break;
                 }
             }
-            expect(sawMissingBoundary).toBe(true);
+            expect(publishedNewSection).toBe(true);
             expect(complete).toBe(true);
             expect(serializeDocumentSkeletonPage(main.getSkeletonData()!.pages[0]))
                 .toEqual(serializeDocumentSkeletonPage(worker.getSkeletonData()!.pages[0]));
@@ -3667,7 +3722,9 @@ describe('doc skeleton', () => {
         const univer = new Univer();
         const localeService = univer.__getInjector().get(LocaleService);
         const T = DataStreamTreeTokenType;
-        const cellText = 'A long table cell keeps flowing across physical pages. '.repeat(80);
+        const tableId = 'body-table';
+        // Traditional layout treats unmarked column breaks as soft line breaks.
+        const cellText = Array.from({ length: 12 }, (_, index) => `Table cell line ${index + 1}.`).join(T.COLUMN_BREAK);
         const tableStream = [
             T.TABLE_START,
             T.TABLE_ROW_START,
@@ -3687,18 +3744,26 @@ describe('doc skeleton', () => {
             body: {
                 dataStream,
                 paragraphs: [
-                    { startIndex: cellParagraphIndex, paragraphId: 'cell-paragraph' },
+                    {
+                        startIndex: cellParagraphIndex,
+                        paragraphId: 'cell-paragraph',
+                        paragraphStyle: {
+                            spacingRule: SpacingRule.EXACT,
+                            lineSpacing: 20,
+                            snapToGrid: BooleanNumber.FALSE,
+                        },
+                    },
                     { startIndex: dataStream.length - 2, paragraphId: 'trailing-paragraph' },
                 ],
                 sectionBreaks: [
                     { sectionId: 'cell-section', startIndex: cellParagraphIndex + 1 },
                     { sectionId: 'body-section', startIndex: dataStream.length - 1 },
                 ],
-                tables: [{ startIndex: 0, endIndex: tableStream.length, tableId: 'body-table' }],
+                tables: [{ startIndex: 0, endIndex: tableStream.length, tableId }],
             },
             tableSource: {
-                'body-table': {
-                    tableId: 'body-table',
+                [tableId]: {
+                    tableId,
                     align: TableAlignmentType.CENTER,
                     indent: { v: 0 },
                     textWrap: TableTextWrapType.NONE,
@@ -3729,9 +3794,29 @@ describe('doc skeleton', () => {
             },
         };
 
-        expectIncrementalSkeletonToEqualSynchronous(snapshot, localeService, Math.floor(cellText.length / 2));
+        const synchronous = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+        const incremental = DocumentSkeleton.create(
+            new DocumentViewModel(new DocumentDataModel(structuredClone(snapshot))),
+            localeService
+        );
+        try {
+            synchronous.calculate();
+            const expected = synchronous.getSkeletonData()!;
+            const tablePages = expected.pages.filter((page) =>
+                [...page.skeTables.values()].some((table) => table.tableSource.tableId === tableId)
+            );
+            expect(tablePages.length).toBeGreaterThan(1);
 
-        univer.dispose();
+            completeIncrementalLayout(incremental, Math.floor(cellText.length / 2));
+            expect(normalizeSkeleton(incremental.getSkeletonData())).toEqual(normalizeSkeleton(expected));
+        } finally {
+            incremental.dispose();
+            synchronous.dispose();
+            univer.dispose();
+        }
     });
 
     it('publishes a traditional first-open layout one stable page at a time', () => {
@@ -4836,6 +4921,106 @@ describe('doc skeleton', () => {
 
         skeleton.dispose();
         univer.dispose();
+    });
+
+    it('keeps successive foreground edits on the displayed page while pagination is pending', () => {
+        const metrics = mockCanvasTextMetrics();
+        const nextPages = Array.from({ length: 8 }, (_, i) => `Following page ${i}`);
+        const createBed = (text: string) => {
+            const content = ['Heading', text, ...nextPages].join('\r');
+            return createParagraphLayoutTestBed(content, {
+                body: {
+                    paragraphs: Array.from(content.matchAll(/\r|$/g), ({ index }, i) => ({
+                        startIndex: index,
+                        paragraphStyle: { pageBreakBefore: i >= 2 ? BooleanNumber.TRUE : BooleanNumber.FALSE },
+                    })),
+                },
+                documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 260, height: 260 } },
+            });
+        };
+        let text = 'Edit here';
+        const bed = createBed(text);
+        bed.injector.add([DocumentSkeleton, { useFactory: DocumentSkeleton.create, deps: [DocumentViewModel, LocaleService] }]);
+        const skeleton = bed.injector.get(DocumentSkeleton);
+        try {
+            skeleton.calculate();
+            const oldPageEnd = skeleton.getSkeletonData()!.pages[0].ed;
+            let caret = 'Heading\r'.length + text.length;
+            for (const phrase of ['第一段输入的文字', '继续输入并换行']) {
+                const start = caret;
+                text += phrase;
+                caret += phrase.length;
+                bed.viewModel.reset(createBed(text).dataModel);
+                const generation = skeleton.startIncrementalLayout({
+                    reason: 'edit',
+                    anchor: start,
+                    priorityAnchor: caret,
+                    invalidation: { oldStart: start, oldEnd: start, newEnd: caret },
+                    reuseUnaffectedTail: false,
+                });
+                const progress = skeleton.stepIncrementalLayout(generation, 0);
+                expect(progress).toMatchObject({ anchorReady: true, complete: false });
+                expect(caret).toBeGreaterThan(oldPageEnd);
+                expect(skeleton.findNodePositionByCharIndex(caret, true)?.page).toBe(0);
+            }
+        } finally {
+            metrics.mockRestore();
+        }
+    });
+
+    it.each(['x', '你'])('rebuilds a continued paragraph from its first page for an inline edit (%s)', (replacement) => {
+        const metrics = mockCanvasTextMetrics();
+        const paragraph = 'alpha beta '.repeat(10);
+        const count = 12;
+        const createBed = (text: string) => createParagraphLayoutTestBed(text, {
+            body: {
+                paragraphs: Array.from(text.matchAll(/\r|$/g), ({ index }) => ({ startIndex: index })),
+            },
+            documentStyle: {
+                documentFlavor: DocumentFlavor.TRADITIONAL,
+                pageSize: { width: 200, height: 240 },
+            },
+        });
+        const content = Array.from({ length: count }, () => paragraph).join('\r');
+        const before = createBed(content);
+        const skeleton = DocumentSkeleton.create(before.viewModel, before.injector.get(LocaleService));
+        try {
+            skeleton.calculate();
+            const pages = skeleton.getSkeletonData()!.pages;
+            const pageIndex = pages.findIndex((page, index) => index > 0 &&
+                page.sections[0].columns[0].lines[0].paragraphIndex === pages[index - 1].sections[0].columns[0].lines.at(-1)?.paragraphIndex &&
+                page.sections[0].columns[0].lines[0].paragraphIndex < page.ed);
+            expect(pageIndex).toBeGreaterThan(0);
+            const offset = pages[pageIndex].sections[0].columns[0].lines[0].st + 1;
+            const removed = replacement === '你' ? 2 : 0;
+            const after = createBed(content.slice(0, offset) + replacement + content.slice(offset + removed));
+            before.viewModel.reset(after.dataModel);
+            const generation = skeleton.startIncrementalLayout({
+                reason: 'edit',
+                anchor: offset,
+                priorityAnchor: offset + 1,
+                reuseUnaffectedTail: false,
+                invalidation: { oldStart: offset, oldEnd: offset + removed, newEnd: offset + 1 },
+            });
+            let progress = skeleton.stepIncrementalLayout(generation, 0);
+            for (let i = 0; i < count && !progress.anchorReady; i++) {
+                progress = skeleton.stepIncrementalLayout(generation, 0);
+            }
+            expect(progress.anchorReady).toBe(true);
+            const canonical = DocumentSkeleton.create(after.viewModel, after.injector.get(LocaleService));
+            try {
+                canonical.calculate();
+                for (const index of [pageIndex - 1, pageIndex]) {
+                    expect(normalizeSkeleton(skeleton.getSkeletonData()!.pages[index]))
+                        .toEqual(normalizeSkeleton(canonical.getSkeletonData()!.pages[index]));
+                }
+            } finally {
+                canonical.dispose();
+            }
+        } finally {
+            skeleton.dispose();
+            metrics.mockRestore();
+        }
     });
 
     it.each([
@@ -5958,6 +6143,63 @@ describe('doc skeleton', () => {
                 }
             }
         }
+    });
+
+    it('resolves a blank continuation to the editable paragraph in its own cell', () => {
+        const T = DataStreamTreeTokenType;
+        const cells = ['', `${'Text\r'.repeat(15)}End`].map((text) => `${T.TABLE_CELL_START + text}\r\n${T.TABLE_CELL_END}`);
+        const table = T.TABLE_START + T.TABLE_ROW_START + cells.join('') + T.TABLE_ROW_END + T.TABLE_END;
+        const stream = `Lead\r${table}\rAfter\r\n`;
+        const { injector } = createParagraphLayoutTestBed('Lead', {
+            body: {
+                dataStream: stream,
+                paragraphs: Array.from(stream).flatMap((v, i) => v === '\r' ? [{ startIndex: i, paragraphId: String(i), paragraphStyle: { lineSpacing: 20, spacingRule: SpacingRule.EXACT, widowControl: BooleanNumber.FALSE } }] : []),
+                sectionBreaks: Array.from(stream).flatMap((v, i) => v === '\n' ? [{ startIndex: i, sectionId: String(i) }] : []),
+                tables: [{ tableId: 'split', startIndex: 5, endIndex: 5 + table.length }],
+            },
+            tableSource: { split: {
+                tableId: 'split',
+                align: TableAlignmentType.START,
+                indent: { v: 0 },
+                textWrap: TableTextWrapType.NONE,
+                size: { type: TableSizeType.SPECIFIED, width: { v: 160 } },
+                tableColumns: [80, 80].map((width) => ({ size: { type: TableSizeType.SPECIFIED, width: { v: width } } })),
+                tableRows: [{ cantSplit: BooleanNumber.FALSE, trHeight: { hRule: TableRowHeightRule.AUTO, val: { v: 0 } }, tableCells: [{}, {}] }],
+            } },
+            documentStyle: { documentFlavor: DocumentFlavor.TRADITIONAL, pageSize: { width: 220, height: 120 } },
+        });
+        injector.add([DocumentSkeleton, { useFactory: DocumentSkeleton.create, deps: [DocumentViewModel, LocaleService] }]);
+        const skeleton = injector.get(DocumentSkeleton);
+        skeleton.calculate();
+        const pages = skeleton.getSkeletonData()!.pages;
+        const owner = [...pages[0].skeTables.values()][0].rows[0].cells[0];
+        const index = pages.findIndex((p, i) => i > 0 && p.skeTables.size > 0);
+        expect(index).toBeGreaterThan(0);
+        const page = pages[index];
+        const fragment = [...page.skeTables.values()][0];
+        const cell = fragment.rows[0].cells[0];
+        expect(cell.sections.flatMap((section) => section.columns.flatMap((column) => column.lines))).toHaveLength(0);
+        const x = page.marginLeft + fragment.left + cell.left + cell.pageWidth / 2;
+        const y = pages.slice(0, index).reduce((height, p) => height + p.pageHeight, 0) +
+            page.marginTop + fragment.top + fragment.rows[0].top + cell.pageHeight / 2;
+        const point = Vector2.FromArray([x, y]);
+        const hit = skeleton.findNodeByCoord(point, PageLayoutType.VERTICAL, 0, 0);
+        expect(hit?.node).toBe(owner.sections[0].columns[0].lines[0].divides[0].glyphGroup[0]);
+        expect(hit?.node.parent?.st).toBe(stream.indexOf(T.TABLE_CELL_START) + 1);
+        const firstTable = [...pages[0].skeTables.values()][0];
+        const firstPoint = Vector2.FromArray([
+            pages[0].marginLeft + firstTable.left + owner.left + owner.pageWidth / 2,
+            pages[0].marginTop + firstTable.top + firstTable.rows[0].top + owner.pageHeight / 2,
+        ]);
+        pages[0].isLayoutPlaceholder = true;
+        const pointer = { strict: false, segmentId: '', segmentPage: -1, resolveRetainedCaret: true };
+        expect(skeleton.findNodeByCoord(firstPoint, PageLayoutType.VERTICAL, 0, 0, pointer)?.caretOffset).toBe(stream.indexOf(T.TABLE_CELL_START) + 1);
+        owner.emptyCellParagraphId = 'replaced-paragraph';
+        expect(skeleton.findNodeByCoord(firstPoint, PageLayoutType.VERTICAL, 0, 0, pointer)).toBeNull();
+        pages[0].isLayoutPlaceholder = false;
+        // With no materialized owner the surrounding paragraph must not receive the click.
+        owner.sections = [];
+        expect(skeleton.findNodeByCoord(point, PageLayoutType.VERTICAL, 0, 0)).toBeNull();
     });
 
     it.each([0, 30])('places the caret in the topmost overlapping table, including its blank padding (%i)', (frontPadding) => {

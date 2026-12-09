@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'جمع کردن ابزارها',
         },
         layout: {
+            locating: 'در حال یافتن مقصد. پس از آماده شدن صفحه‌آرایی، به آنجا منتقل می‌شوید.',
+            targetMissing: 'مقصد پیوند پیدا نشد.',
             progress: 'در حال صفحه‌آرایی سند…',
+            updating: 'در حال به‌روزرسانی صفحه‌آرایی…',
+            editedProgress: 'در حال صفحه‌آرایی سند ویرایش‌شده…',
             recovering: 'در حال بازیابی صفحه‌آرایی سند…',
         },
         toolbar: {
@@ -85,7 +89,7 @@ const locale: typeof enUS = {
             alignLeft: 'تراز چپ',
             alignCenter: 'تراز وسط',
             alignRight: 'تراز راست',
-            alignJustify: 'توجیه',
+            alignJustify: 'تراز دوطرفه',
             horizontalLine: 'خط افقی',
             headerFooter: 'هدر و فوتر',
             pageSetup: 'تنظیمات صفحه',

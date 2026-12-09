@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { DocumentDataModel, IAccessor, ITextRangeParam, Nullable } from '@univerjs/core';
+import type { DocumentDataModel, IAccessor, IDocumentBody, IParagraph, ITextRangeParam, ITextStyle, Nullable } from '@univerjs/core';
 import type { IRichTextEditingMutationParams } from '@univerjs/docs';
 import type { IMenuButtonItem, IMenuItem, IMenuSelectorItem } from '@univerjs/ui';
 import {
@@ -32,7 +32,6 @@ import {
     NamedStyleType,
     PresetListType,
     resolveDocumentParagraphBullet,
-    SectionType,
     ThemeService,
     Tools,
     UniverInstanceType,
@@ -92,8 +91,8 @@ import { SetParagraphNamedStyleCommand } from '../commands/commands/set-heading.
 import { CreateDocTableCommand } from '../commands/commands/table/doc-table-create.command';
 import { DocCreateTableOperation } from '../commands/operations/doc-create-table.operation';
 import {
+    DOCUMENT_SECTION_BREAK_MENU_OPERATIONS,
     InsertDocumentColumnBreakOperation,
-    InsertDocumentSectionBreakOperation,
 } from '../commands/operations/insert-break.operation';
 import { DocOpenPageSettingCommand } from '../commands/operations/open-page-setting.operation';
 import { getCommandSkeleton } from '../commands/util';
@@ -362,7 +361,8 @@ export function disableMenuWhenNoDocRange(accessor: IAccessor): Observable<boole
     });
 
     return combineLatest([selectionDisabled$, disableMenuWithoutDocumentEditPermission(accessor)]).pipe(
-        map(([selectionDisabled, permissionDisabled]) => selectionDisabled || permissionDisabled)
+        map(([selectionDisabled, permissionDisabled]) => selectionDisabled || permissionDisabled),
+        distinctUntilChanged()
     );
 }
 
@@ -1084,11 +1084,6 @@ export function HeaderFooterMenuItemFactory(accessor: IAccessor): IMenuButtonIte
 }
 
 export const DOC_BREAKS_MENU_ID = 'doc.menu.breaks';
-export const DOC_SECTION_BREAK_NEXT_PAGE_MENU_ID = 'doc.menu.section-break.next-page';
-export const DOC_SECTION_BREAK_CONTINUOUS_MENU_ID = 'doc.menu.section-break.continuous';
-export const DOC_SECTION_BREAK_NEXT_COLUMN_MENU_ID = 'doc.menu.section-break.next-column';
-export const DOC_SECTION_BREAK_EVEN_PAGE_MENU_ID = 'doc.menu.section-break.even-page';
-export const DOC_SECTION_BREAK_ODD_PAGE_MENU_ID = 'doc.menu.section-break.odd-page';
 
 export function BreaksMenuFactory(accessor: IAccessor): IMenuItem<LocaleKey> {
     return {
@@ -1114,16 +1109,9 @@ export function InsertColumnBreakMenuFactory(accessor: IAccessor): IMenuButtonIt
     };
 }
 
-function createSectionBreakMenuItem(
-    accessor: IAccessor,
-    id: string,
-    title: LocaleKey,
-    sectionType: SectionType
-): IMenuButtonItem<LocaleKey> {
+function createSectionBreakMenuItem(accessor: IAccessor, id: string, title: LocaleKey): IMenuButtonItem<LocaleKey> {
     return {
         id,
-        commandId: InsertDocumentSectionBreakOperation.id,
-        params: { sectionType },
         type: MenuItemType.BUTTON,
         title,
         disabled$: disableMenuWhenNoDocRange(accessor),
@@ -1131,23 +1119,23 @@ function createSectionBreakMenuItem(
 }
 
 export function InsertNextPageSectionBreakMenuFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
-    return createSectionBreakMenuItem(accessor, DOC_SECTION_BREAK_NEXT_PAGE_MENU_ID, 'docs-ui.toolbar.sectionBreakNextPage', SectionType.NEXT_PAGE);
+    return createSectionBreakMenuItem(accessor, DOCUMENT_SECTION_BREAK_MENU_OPERATIONS.nextPage.id, 'docs-ui.toolbar.sectionBreakNextPage');
 }
 
 export function InsertContinuousSectionBreakMenuFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
-    return createSectionBreakMenuItem(accessor, DOC_SECTION_BREAK_CONTINUOUS_MENU_ID, 'docs-ui.toolbar.sectionBreakContinuous', SectionType.CONTINUOUS);
+    return createSectionBreakMenuItem(accessor, DOCUMENT_SECTION_BREAK_MENU_OPERATIONS.continuous.id, 'docs-ui.toolbar.sectionBreakContinuous');
 }
 
 export function InsertNextColumnSectionBreakMenuFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
-    return createSectionBreakMenuItem(accessor, DOC_SECTION_BREAK_NEXT_COLUMN_MENU_ID, 'docs-ui.toolbar.sectionBreakNextColumn', SectionType.NEXT_COLUMN);
+    return createSectionBreakMenuItem(accessor, DOCUMENT_SECTION_BREAK_MENU_OPERATIONS.nextColumn.id, 'docs-ui.toolbar.sectionBreakNextColumn');
 }
 
 export function InsertEvenPageSectionBreakMenuFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
-    return createSectionBreakMenuItem(accessor, DOC_SECTION_BREAK_EVEN_PAGE_MENU_ID, 'docs-ui.toolbar.sectionBreakEvenPage', SectionType.EVEN_PAGE);
+    return createSectionBreakMenuItem(accessor, DOCUMENT_SECTION_BREAK_MENU_OPERATIONS.evenPage.id, 'docs-ui.toolbar.sectionBreakEvenPage');
 }
 
 export function InsertOddPageSectionBreakMenuFactory(accessor: IAccessor): IMenuButtonItem<LocaleKey> {
-    return createSectionBreakMenuItem(accessor, DOC_SECTION_BREAK_ODD_PAGE_MENU_ID, 'docs-ui.toolbar.sectionBreakOddPage', SectionType.ODD_PAGE);
+    return createSectionBreakMenuItem(accessor, DOCUMENT_SECTION_BREAK_MENU_OPERATIONS.oddPage.id, 'docs-ui.toolbar.sectionBreakOddPage');
 }
 
 export const TableIcon = 'GridIcon';
@@ -1648,6 +1636,17 @@ export function BackgroundColorSelectorMenuItemFactory(accessor: IAccessor): IMe
     };
 }
 
+// A selection notification wakes several independent font controls. They read
+// the same document range before applying their current theme and typing style.
+const selectionFontStyles = new WeakMap<DocumentDataModel, {
+    revision: number;
+    body: IDocumentBody;
+    start: number;
+    end: number;
+    collapsed: boolean | undefined;
+    style: ITextStyle;
+}>();
+
 function getFontStyleAtCursor(accessor: IAccessor) {
     if (shouldSuppressDocMenuStateRefresh(accessor)) {
         return;
@@ -1701,18 +1700,33 @@ function getFontStyleAtCursor(accessor: IAccessor) {
         };
     }
 
-    const curTextStyle = getStyleInTextRange(body, activeRange, {});
-    Tools.deleteNull(curTextStyle);
+    const { startOffset, endOffset, collapsed } = activeRange;
+    const revision = docDataModel.getMutationRevision();
+    let cached = selectionFontStyles.get(docDataModel);
+    if (!cached || cached.revision !== revision || cached.body !== body ||
+        cached.start !== startOffset || cached.end !== endOffset || cached.collapsed !== collapsed) {
+        const style = getStyleInTextRange(body, activeRange, {});
+        Tools.deleteNull(style);
+        cached = { revision, body, start: startOffset, end: endOffset, collapsed, style };
+        selectionFontStyles.set(docDataModel, cached);
+    }
     return {
         ts: {
             ...defaultTextStyle,
             ...namedStyle,
-            ...curTextStyle,
+            ...cached.style,
             ...cacheStyle,
         },
         isEastAsian: isEastAsianTextAtRange(body.dataStream, activeRange.startOffset, activeRange.endOffset),
     };
 }
+
+const cursorParagraphStyles = new WeakMap<DocumentDataModel, {
+    paragraphs: IParagraph[];
+    revision: number;
+    previousEnd: number;
+    value: IParagraph;
+}>();
 
 export function getParagraphStyleAtCursor(accessor: IAccessor) {
     if (shouldSuppressDocMenuStateRefresh(accessor)) {
@@ -1749,12 +1763,20 @@ export function getParagraphStyleAtCursor(accessor: IAccessor) {
         return;
     }
 
-    let prevIndex = -1;
+    const revision = docDataModel.getMutationRevision();
+    const cached = cursorParagraphStyles.get(docDataModel);
+    if (cached?.paragraphs === paragraphs && cached.revision === revision &&
+        startOffset > cached.previousEnd && startOffset <= cached.value.startIndex) {
+        return { ...cached.value };
+    }
 
+    let prevIndex = -1;
     for (const paragraph of paragraphs) {
         const { startIndex } = paragraph;
         if (startOffset > prevIndex && startOffset <= startIndex) {
-            return { ...paragraph, bullet: resolveDocumentParagraphBullet(docDataModel.getSnapshot(), paragraph) };
+            const value = { ...paragraph, bullet: resolveDocumentParagraphBullet(docDataModel.getSnapshot(), paragraph) };
+            cursorParagraphStyles.set(docDataModel, { paragraphs, revision, previousEnd: prevIndex, value });
+            return { ...value };
         }
 
         prevIndex = startIndex;

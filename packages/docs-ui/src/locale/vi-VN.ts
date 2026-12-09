@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'Thu gọn công cụ',
         },
         layout: {
+            locating: 'Đang tìm vị trí đích. Bạn sẽ được chuyển đến đó khi bố cục sẵn sàng.',
+            targetMissing: 'Không tìm thấy đích của liên kết.',
             progress: 'Đang dàn trang tài liệu…',
+            updating: 'Đang cập nhật bố cục…',
+            editedProgress: 'Đang dàn trang tài liệu đã chỉnh sửa…',
             recovering: 'Đang khôi phục bố cục tài liệu…',
         },
         toolbar: {
@@ -91,11 +95,11 @@ const locale: typeof enUS = {
             pageSetup: 'Cài đặt trang',
             breaks: 'Ngắt',
             columnBreak: 'Ngắt cột',
-            sectionBreakNextPage: 'Ngắt phần (Trang tiếp theo)',
-            sectionBreakContinuous: 'Ngắt phần (Liên tục)',
-            sectionBreakNextColumn: 'Ngắt phần (Cột tiếp theo)',
-            sectionBreakEvenPage: 'Ngắt phần (Trang chẵn)',
-            sectionBreakOddPage: 'Ngắt phần (Trang lẻ)',
+            sectionBreakNextPage: 'Ngắt phần (trang tiếp theo)',
+            sectionBreakContinuous: 'Ngắt phần (liên tục)',
+            sectionBreakNextColumn: 'Ngắt phần (cột tiếp theo)',
+            sectionBreakEvenPage: 'Ngắt phần (trang chẵn)',
+            sectionBreakOddPage: 'Ngắt phần (trang lẻ)',
             heading: {
                 tooltip: 'Tiêu đề',
                 normal: 'Văn bản thường',

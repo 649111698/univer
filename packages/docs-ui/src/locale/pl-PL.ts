@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'Zwiń narzędzia',
         },
         layout: {
+            locating: 'Trwa wyszukiwanie celu. Przejdziesz do niego, gdy układ będzie gotowy.',
+            targetMissing: 'Nie znaleziono miejsca docelowego łącza.',
             progress: 'Układanie dokumentu…',
+            updating: 'Aktualizowanie układu…',
+            editedProgress: 'Układanie zmodyfikowanego dokumentu…',
             recovering: 'Przywracanie układu dokumentu…',
         },
         toolbar: {
@@ -91,11 +95,11 @@ const locale: typeof enUS = {
             pageSetup: 'Ustawienia strony',
             breaks: 'Podziały',
             columnBreak: 'Podział kolumny',
-            sectionBreakNextPage: 'Podział sekcji (Następna strona)',
-            sectionBreakContinuous: 'Podział sekcji (Ciągły)',
-            sectionBreakNextColumn: 'Podział sekcji (Następna kolumna)',
-            sectionBreakEvenPage: 'Podział sekcji (Strona parzysta)',
-            sectionBreakOddPage: 'Podział sekcji (Strona nieparzysta)',
+            sectionBreakNextPage: 'Podział sekcji (następna strona)',
+            sectionBreakContinuous: 'Podział sekcji (ciągły)',
+            sectionBreakNextColumn: 'Podział sekcji (następna kolumna)',
+            sectionBreakEvenPage: 'Podział sekcji (strona parzysta)',
+            sectionBreakOddPage: 'Podział sekcji (strona nieparzysta)',
             heading: {
                 tooltip: 'Nagłówek',
                 normal: 'Tekst normalny',

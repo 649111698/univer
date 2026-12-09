@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'Свернуть инструменты',
         },
         layout: {
+            locating: 'Идёт поиск фрагмента. Переход произойдёт, когда его разметка будет готова.',
+            targetMissing: 'Не удалось найти цель ссылки.',
             progress: 'Выполняется разметка документа…',
+            updating: 'Обновление разметки…',
+            editedProgress: 'Выполняется разметка изменённого документа…',
             recovering: 'Восстановление макета документа…',
         },
         toolbar: {
@@ -91,9 +95,9 @@ const locale: typeof enUS = {
             pageSetup: 'Настройки страницы',
             breaks: 'Разрывы',
             columnBreak: 'Разрыв колонки',
-            sectionBreakNextPage: 'Разрыв раздела (Со следующей страницы)',
-            sectionBreakContinuous: 'Разрыв раздела (Непрерывный)',
-            sectionBreakNextColumn: 'Разрыв раздела (Со следующей колонки)',
+            sectionBreakNextPage: 'Разрыв раздела (со следующей страницы)',
+            sectionBreakContinuous: 'Разрыв раздела (непрерывный)',
+            sectionBreakNextColumn: 'Разрыв раздела (со следующей колонки)',
             sectionBreakEvenPage: 'Разрыв раздела (С чётной страницы)',
             sectionBreakOddPage: 'Разрыв раздела (С нечётной страницы)',
             heading: {

@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'Zbaliť nástroje',
         },
         layout: {
+            locating: 'Vyhľadáva sa cieľ. Po dokončení jeho rozloženia sa naň automaticky presuniete.',
+            targetMissing: 'Cieľ odkazu sa nenašiel.',
             progress: 'Rozkladá sa dokument…',
+            updating: 'Aktualizuje sa rozloženie…',
+            editedProgress: 'Upravuje sa rozloženie zmeneného dokumentu…',
             recovering: 'Obnovuje sa rozloženie dokumentu…',
         },
         toolbar: {
@@ -91,11 +95,11 @@ const locale: typeof enUS = {
             pageSetup: 'Nastavenie stránky',
             breaks: 'Zlomy',
             columnBreak: 'Zlom stĺpca',
-            sectionBreakNextPage: 'Zlom sekcie (Nasledujúca strana)',
-            sectionBreakContinuous: 'Zlom sekcie (Priebežný)',
-            sectionBreakNextColumn: 'Zlom sekcie (Nasledujúci stĺpec)',
-            sectionBreakEvenPage: 'Zlom sekcie (Párna strana)',
-            sectionBreakOddPage: 'Zlom sekcie (Nepárna strana)',
+            sectionBreakNextPage: 'Zlom sekcie (nasledujúca strana)',
+            sectionBreakContinuous: 'Zlom sekcie (priebežný)',
+            sectionBreakNextColumn: 'Zlom sekcie (nasledujúci stĺpec)',
+            sectionBreakEvenPage: 'Zlom sekcie (párna strana)',
+            sectionBreakOddPage: 'Zlom sekcie (nepárna strana)',
             heading: {
                 tooltip: 'Nadpis',
                 normal: 'Normálny text',

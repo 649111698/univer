@@ -52,7 +52,11 @@ const locale: typeof enUS = {
             collapse: 'Recolher ferramentas',
         },
         layout: {
+            locating: 'Localizando o destino. Você irá até ele assim que o layout estiver pronto.',
+            targetMissing: 'O destino do link não foi encontrado.',
             progress: 'Formatando o documento…',
+            updating: 'Atualizando o layout…',
+            editedProgress: 'Formatando o documento editado…',
             recovering: 'Restaurando o layout do documento…',
         },
         toolbar: {
@@ -91,11 +95,11 @@ const locale: typeof enUS = {
             pageSetup: 'Configurar página',
             breaks: 'Quebras',
             columnBreak: 'Quebra de coluna',
-            sectionBreakNextPage: 'Quebra de seção (Próxima página)',
-            sectionBreakContinuous: 'Quebra de seção (Contínua)',
-            sectionBreakNextColumn: 'Quebra de seção (Próxima coluna)',
-            sectionBreakEvenPage: 'Quebra de seção (Página par)',
-            sectionBreakOddPage: 'Quebra de seção (Página ímpar)',
+            sectionBreakNextPage: 'Quebra de seção (próxima página)',
+            sectionBreakContinuous: 'Quebra de seção (contínua)',
+            sectionBreakNextColumn: 'Quebra de seção (próxima coluna)',
+            sectionBreakEvenPage: 'Quebra de seção (página par)',
+            sectionBreakOddPage: 'Quebra de seção (página ímpar)',
             heading: {
                 tooltip: 'Título',
                 normal: 'Texto normal',
